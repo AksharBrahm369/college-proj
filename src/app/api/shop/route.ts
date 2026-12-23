@@ -47,11 +47,19 @@ export async function PUT(request: Request) {
     const current = await read();
     if (current.rev !== body.rev) return Response.json(current, { status: 409 });
     const next = { rev: current.rev + 1, state };
-    await mkdir(DIR, { recursive: true });
-    // Write beside the real file, then swap, so a crash never leaves half a file.
-    await writeFile(FILE + ".tmp", JSON.stringify(next));
-    await rename(FILE + ".tmp", FILE);
-    return Response.json({ rev: next.rev });
+    try {
+      await mkdir(DIR, { recursive: true });
+      // Write beside the real file, then swap, so a crash never leaves half a file.
+      await writeFile(FILE + ".tmp", JSON.stringify(next));
+      await rename(FILE + ".tmp", FILE);
+      return Response.json({ rev: next.rev });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+        return Response.json({ rev: next.rev, readonly: true });
+      }
+      throw e;
+    }
   });
   queue = job.catch(() => {});
   return job;

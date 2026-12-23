@@ -62,9 +62,29 @@ function rollOver(state: AppState): AppState {
 }
 
 type Step = (s: AppState) => AppState;
-type Saved = { rev: number; state: AppState | null };
+type Saved = { rev: number; state: AppState | null; readonly?: boolean };
 
 const API = "/api/shop";
+const LOCAL_KEY = "stockpilot-shop-v2";
+
+function readLocal(): AppState | null {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AppState;
+    return parsed?.version === 2 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(s: AppState) {
+  try {
+    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(s));
+  } catch {
+    // ignore storage quota or private-mode errors
+  }
+}
 
 export function StoreProvider({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
   const [state, setState] = useState<AppState | null>(null);
@@ -74,15 +94,23 @@ export function StoreProvider({ children, fallback }: { children: ReactNode; fal
   const rev = useRef(0);
   const unsaved = useRef<Step[]>([]);
   const saving = useRef(false);
+  const readonly = useRef(false);
 
   const show = useCallback((s: AppState) => {
     latest.current = s;
+    writeLocal(s);
     setState(s);
   }, []);
 
   /** Send unsaved work to the server. If another window saved first, redo our steps on top of its version. */
   const save = useCallback(async () => {
     if (saving.current) return;
+    if (readonly.current) {
+      if (latest.current) writeLocal(latest.current);
+      unsaved.current.length = 0;
+      setOffline(false);
+      return;
+    }
     saving.current = true;
     try {
       while (unsaved.current.length && latest.current) {
@@ -99,8 +127,14 @@ export function StoreProvider({ children, fallback }: { children: ReactNode; fal
           continue;
         }
         if (!res.ok) throw new Error(`Save failed: ${res.status}`);
-        rev.current = ((await res.json()) as Saved).rev;
+        const saved = (await res.json()) as Saved;
+        rev.current = saved.rev;
         unsaved.current.splice(0, steps);
+        if (saved.readonly) {
+          readonly.current = true;
+          unsaved.current.length = 0;
+          break;
+        }
       }
       setOffline(false);
     } catch {
@@ -125,7 +159,7 @@ export function StoreProvider({ children, fallback }: { children: ReactNode; fal
   useEffect(() => {
     let stopped = false;
     const sync = async () => {
-      if (stopped || saving.current) return;
+      if (stopped || saving.current || readonly.current) return;
       if (unsaved.current.length) return save();
       try {
         const res = await fetch(latest.current ? `${API}?rev=${rev.current}` : API, { cache: "no-store" });
@@ -139,7 +173,7 @@ export function StoreProvider({ children, fallback }: { children: ReactNode; fal
           rev.current = saved.rev;
           if (saved.state?.version === 2) show(saved.state);
           else {
-            latest.current = seedState();
+            latest.current = readLocal() ?? seedState();
             apply((s) => ({ ...s }));
           }
         }
